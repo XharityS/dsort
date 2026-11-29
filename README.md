@@ -1,116 +1,85 @@
 # dsort
 
-A lightweight Linux file-sorting daemon written in modern C++.
+A Linux file sorter for download folders. Run it once to tidy existing files or
+watch for completed writes and incoming renames using inotify. Only regular
+files directly inside a watched folder are sorted. Subdirectories and symlinks
+are skipped.
 
->  Vibe-coded by the author.
+## Install
 
-------------------------------------------------------------------------
+Requires Python 3.11+ and Linux with glibc 2.28+ and renameat2 support.
+No pip packages are required.
 
-## Features
-
--    **Zero Dependencies**: Uses only standard C++ libraries and Linux
-    system calls.
--    **Real-time Monitoring**: Instant file sorting using `inotify`
-    event tracking.
--    **TOML-like Configuration**: Clean, human-readable rules for your
-    file organization.
--    **Smart Paths**: Full support for home expansion (`~`) and
-    absolute paths (e.g., `/mnt/storage`).
--    **Conflict Handling**: Intelligent auto-renaming (e.g.,
-    `file(1).png`) to prevent accidental data loss.
--    **Low Footprint**: Minimal CPU and RAM usage, perfect for
-    background execution on Linux systems.
-
-------------------------------------------------------------------------
-
-## Installation
-
-Built for Linux systems with a **C++20 compatible compiler** such as
-`gcc` or `clang`.
-
-### 1. Clone the repository
-
-``` bash
-git clone https://github.com/yourusername/dsort.git
+```sh
+git clone --branch rewrite/linux-sorter https://github.com/XharityS/dsort.git
 cd dsort
-```
-
-### 2. Build and install
-
-The provided `Makefile` compiles the binary and installs it to
-`~/.local/bin`.
-
-``` bash
 make
+make test
 make install
 ```
 
-> **Note:** Ensure `~/.local/bin` is included in your `$PATH`.
+The executable goes in ~/.local/bin. The sample config is installed only if
+absent, under $XDG_CONFIG_HOME/dsort/config.toml (default ~/.config/dsort/config.toml).
+Edit the watch list to match your existing folders before starting.
+Use `./dsort` directly after `make` or add ~/.local/bin to PATH after installation.
 
-------------------------------------------------------------------------
+## Use
+
+```sh
+dsort --scan --dry-run          # preview existing files
+dsort -s                       # move existing files once
+dsort                          # monitor new arrivals in the foreground
+dsort -d                       # detach after watches are installed
+dsort -c ./custom.toml -sn      # preview using a different config
+```
+
+Monitoring starts with future events. Run a scan separately for older files.
+Dry runs preview each move against the current filesystem. They leave files
+and destination directories untouched.
+
+The detached daemon keeps its PID and rotating log in a private dsort directory
+under $XDG_RUNTIME_DIR (fallback ~/.local/state/dsort). Only one detached daemon
+can use that directory at a time.
+
+```sh
+pidfile="${XDG_RUNTIME_DIR:-$HOME/.local/state}/dsort/dsort.pid"
+kill -HUP "$(cat "$pidfile")"   # reload config and watches
+kill -TERM "$(cat "$pidfile")"  # stop
+```
+
+Invalid reloads are logged and the running configuration stays active. A lost
+watch (for example, renaming an input directory) stops the watcher with an error.
+An inotify queue overflow triggers a scan.
 
 ## Configuration
 
-`dsort` looks for its configuration file at:
-
-    ~/.config/dsort/config.toml
-
-You can define which directories to watch and specify rules for file
-patterns.
-
-``` toml
-# Directories to monitor
+```toml
 watch = ["~/Downloads", "~/Desktop"]
-
-# Default folder for files that don't match any rules
 default = "Other"
+collision = "rename"
+ignore = ["*.part", "*.crdownload", "*.download"]
+log_level = "normal"
 
 [rules]
-# High-priority specific matches
-"*wallhaven*" = "/home/honeypie/.wallpapers"
-"*work_project*" = "~/Documents/Work"
-
-# General extension matches
+"*wallhaven*" = "~/.wallpapers"
 "*.pdf" = "Documents"
-"*.zip" = "Archives"
+"*.zip" = "/mnt/storage/Archives"
 "*.png" = "Images"
-"*.jpg" = "Images"
 ```
 
-------------------------------------------------------------------------
+Patterns are case-sensitive shell globs matched against the filename. Ignore
+patterns are checked first, then the first matching rule wins. Unmatched files
+use the default destination (Other if omitted). Set the default or a rule's
+destination to an empty string to leave matching files in place.
 
-## Usage
+Relative destinations are resolved inside the source's watched folder. Absolute
+paths and ~ are supported. Relative watch paths are relative to the startup
+working directory. A destination pointing at another watched root is rejected
+to prevent routing loops. The prefix .dsort-stage- is reserved for temporary copies.
 
-`dsort` can run as a background daemon or perform a one-time cleanup.
+Collision modes are rename (file.jpg becomes file(1).jpg), skip (retain both
+files), and overwrite (explicitly replace the destination). Cross-filesystem moves
+copy to a temporary file in the destination directory and publish the completed
+copy before removing the source. Log levels are quiet, normal, and verbose.
 
-### Run as a background daemon
-
-``` bash
-dsort --daemon
-```
-
-### One-shot scan
-
-Scan and organize all existing files in the watched directories
-immediately:
-
-``` bash
-dsort -s
-```
-
-------------------------------------------------------------------------
-
-## Command-line Arguments
-
-  Flag               Description
-  ------------------ --------------------------------------------------------
-  `-s`, `--scan`     Scan existing files and exit
-  `-c`, `--config`   Path to a custom configuration file
-  `-d`, `--daemon`   Start in background monitoring mode
-  `--dry-run`        Show what would be moved without actually moving files
-
-------------------------------------------------------------------------
-
-## License
-
-MIT License
+`make uninstall` removes the installed executable and preserves the config.

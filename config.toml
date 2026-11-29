@@ -1,0 +1,10 @@
+watch = ["~/Downloads"]
+default = "Other"
+collision = "rename"
+ignore = ["*.part", "*.crdownload", "*.download"]
+
+[rules]
+"*.pdf" = "Documents"
+"*.zip" = "Archives"
+"*.png" = "Images"
+"*.jpg" = "Images"
