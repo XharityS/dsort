@@ -63,6 +63,27 @@ For existing files and one-shot scans, age is estimated from Linux inode change
 time (including renames and metadata changes). A scan skips files still inside
 the grace period and exits immediately. Dry runs use the same timing rules.
 
+### Per-rule delays
+
+A string destination inherits the global delay. An inline table sets the delay
+for that pattern, including zero for immediate sorting. The first matching rule
+supplies both the destination and the delay. An exact filename works too.
+
+```toml
+watch = ["~/Downloads"]
+delay_seconds = 1800
+default = { target = "Unsorted", delay_seconds = 7200 }
+
+[rules]
+"*wallhaven*" = { target = "~/.wallpapers/wallhaven", delay_seconds = 0 }
+"*.zip" = { target = "Archives", delay_seconds = 86400 }
+"*.pdf" = "Documents"
+```
+
+When only individual rules enable delays, startup checks existing files covered
+by those delays. Immediate rules still monitor future arrivals. A manual scan
+applies each file's own delay.
+
 ## Configuration
 
 ```toml

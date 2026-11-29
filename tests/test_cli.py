@@ -143,6 +143,37 @@ class Sorter(unittest.TestCase):
             finally:
                 proc.terminate()
 
+    def test_rule_delays_scan(self):
+        self.config.write_text(f'watch=[{json.dumps(str(self.a))}]\ndelay_seconds=1800\n'
+                               'default={target="Other", delay_seconds=0}\n[rules]\n'
+                               '"*wallhaven*"={target="Walls", delay_seconds=0}\n'
+                               '"*.jpg"="Photos"\n')
+        for name in ("wallhaven-test.jpg", "other.jpg", "note"):
+            (self.a / name).touch()
+        self.run_cli("-s", check=True)
+        self.assertTrue((self.a / "Walls/wallhaven-test.jpg").exists())
+        self.assertTrue((self.a / "other.jpg").exists())
+        self.assertTrue((self.a / "Other/note").exists())
+
+    def test_rule_delay_watch_and_reload(self):
+        config = (f'watch=[{json.dumps(str(self.a))}]\n[rules]\n'
+                  '"*.zip"={target="Archives", delay_seconds=1800}\n')
+        self.config.write_text(config)
+        log = self.root / "watch.log"
+        with log.open("w") as output, subprocess.Popen([BIN, "-c", self.config], stderr=output) as proc:
+            try:
+                wait_for(lambda: "Watching" in log.read_text())
+                archive = self.a / "test.zip"
+                archive.touch()
+                (self.a / "note").touch()
+                wait_for((self.a / "Other/note").exists)
+                self.assertTrue(archive.exists())
+                self.config.write_text(config.replace("1800", "1"))
+                proc.send_signal(signal.SIGHUP)
+                wait_for((self.a / "Archives/test.zip").exists)
+            finally:
+                proc.terminate()
+
     def test_invalid(self):
         for text in ("watch=[", 'watch=["/nonexistent-dsort"]', "watch=[]"):
             self.config.write_text(text)

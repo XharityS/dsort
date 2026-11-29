@@ -5,6 +5,7 @@ delay_seconds = 0  # Use 1800 for a 30-minute grace period.
 ignore = ["*.part", "*.crdownload", "*.download"]
 
 [rules]
+# "*.iso" = { target = "DiskImages", delay_seconds = 1800 }
 "*.pdf" = "Documents"
 "*.zip" = "Archives"
 "*.png" = "Images"
