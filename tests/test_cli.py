@@ -30,9 +30,9 @@ class Sorter(unittest.TestCase):
         self.config = self.root / "sort.toml"
         self.configure()
 
-    def configure(self, mode="rename", target="Photos"):
+    def configure(self, mode="rename", target="Photos", delay=0):
         roots = json.dumps([str(self.a), str(self.b)])
-        self.config.write_text(f'watch={roots}\ncollision="{mode}"\nignore=["*.part"]\n'
+        self.config.write_text(f'watch={roots}\ndelay_seconds={delay}\ncollision="{mode}"\nignore=["*.part"]\n'
                                f'[rules]\n"*cat*"="Cats"\n"*.jpg"={json.dumps(target)}\n')
 
     def run_cli(self, *args, **kw):
@@ -103,6 +103,76 @@ class Sorter(unittest.TestCase):
         finally:
             os.kill(pid, signal.SIGTERM)
             wait_for(lambda: not pidfile.read_text())
+
+    def test_delayed_arrival_and_write(self):
+        self.configure(delay=1)
+        src = self.root / "old.jpg"
+        src.touch()
+        os.utime(src, (1, 1))
+        dest = self.a / src.name
+        log = self.root / "watch.log"
+        with log.open("w") as output, subprocess.Popen([BIN, "-c", self.config], stderr=output) as proc:
+            try:
+                wait_for(lambda: "Watching" in log.read_text())
+                src.rename(dest)
+                self.run_cli("-s", check=True)
+                time.sleep(.55)
+                with dest.open("a") as writer:
+                    writer.write("more")
+                    writer.flush()
+                    time.sleep(.65)
+                    self.assertTrue(dest.exists())
+                time.sleep(.5)
+                self.assertTrue(dest.exists())
+                wait_for((self.a / "Photos/old.jpg").exists)
+            finally:
+                proc.terminate()
+
+    def test_delay_restart_and_reload(self):
+        self.configure(delay=1800)
+        src = self.b / "existing.jpg"
+        src.touch()
+        log = self.root / "watch.log"
+        with log.open("w") as output, subprocess.Popen([BIN, "-c", self.config], stderr=output) as proc:
+            try:
+                wait_for(lambda: "Watching" in log.read_text())
+                self.assertTrue(src.exists())
+                self.configure(delay=0)
+                proc.send_signal(signal.SIGHUP)
+                wait_for((self.b / "Photos/existing.jpg").exists)
+            finally:
+                proc.terminate()
+
+    def test_rule_delays_scan(self):
+        self.config.write_text(f'watch=[{json.dumps(str(self.a))}]\ndelay_seconds=1800\n'
+                               'default={target="Other", delay_seconds=0}\n[rules]\n'
+                               '"*wallhaven*"={target="Walls", delay_seconds=0}\n'
+                               '"*.jpg"="Photos"\n')
+        for name in ("wallhaven-test.jpg", "other.jpg", "note"):
+            (self.a / name).touch()
+        self.run_cli("-s", check=True)
+        self.assertTrue((self.a / "Walls/wallhaven-test.jpg").exists())
+        self.assertTrue((self.a / "other.jpg").exists())
+        self.assertTrue((self.a / "Other/note").exists())
+
+    def test_rule_delay_watch_and_reload(self):
+        config = (f'watch=[{json.dumps(str(self.a))}]\n[rules]\n'
+                  '"*.zip"={target="Archives", delay_seconds=1800}\n')
+        self.config.write_text(config)
+        log = self.root / "watch.log"
+        with log.open("w") as output, subprocess.Popen([BIN, "-c", self.config], stderr=output) as proc:
+            try:
+                wait_for(lambda: "Watching" in log.read_text())
+                archive = self.a / "test.zip"
+                archive.touch()
+                (self.a / "note").touch()
+                wait_for((self.a / "Other/note").exists)
+                self.assertTrue(archive.exists())
+                self.config.write_text(config.replace("1800", "1"))
+                proc.send_signal(signal.SIGHUP)
+                wait_for((self.a / "Archives/test.zip").exists)
+            finally:
+                proc.terminate()
 
     def test_invalid(self):
         for text in ("watch=[", 'watch=["/nonexistent-dsort"]', "watch=[]"):
