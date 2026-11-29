@@ -33,7 +33,7 @@ dsort -d                       # detach after watches are installed
 dsort -c ./custom.toml -sn      # preview using a different config
 ```
 
-Monitoring starts with future events. Run a scan separately for older files.
+With the default zero delay, monitoring starts with future events. Run a scan separately for older files.
 Dry runs preview each move against the current filesystem. They leave files
 and destination directories untouched.
 
@@ -50,6 +50,18 @@ kill -TERM "$(cat "$pidfile")"  # stop
 Invalid reloads are logged and the running configuration stays active. A lost
 watch (for example, renaming an input directory) stops the watcher with an error.
 An inotify queue overflow triggers a scan.
+
+## Optional sorting delay
+
+Set `delay_seconds = 1800` above `[rules]` to keep files in place for 30 minutes.
+Zero or an omitted setting enables immediate sorting. Each completed write or
+incoming rename starts a fresh timer. Monitoring wakes up when the next file
+is due, even if no further files arrive. Reloading recalculates pending timers.
+
+With a positive delay, the watcher also checks existing files at startup.
+For existing files and one-shot scans, age is estimated from Linux inode change
+time (including renames and metadata changes). A scan skips files still inside
+the grace period and exits immediately. Dry runs use the same timing rules.
 
 ## Configuration
 

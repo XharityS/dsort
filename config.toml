@@ -1,6 +1,7 @@
 watch = ["~/Downloads"]
 default = "Other"
 collision = "rename"
+delay_seconds = 0  # Use 1800 for a 30-minute grace period.
 ignore = ["*.part", "*.crdownload", "*.download"]
 
 [rules]

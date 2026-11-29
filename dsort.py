@@ -6,6 +6,7 @@ import ctypes
 import errno
 import fcntl
 import fnmatch
+import heapq
 import logging
 import logging.handlers
 import os
@@ -17,6 +18,7 @@ import stat
 import struct
 import sys
 import tempfile
+import time
 import tomllib
 
 
@@ -24,7 +26,7 @@ class Config:
     def __init__(self, path):
         with path.open("rb") as stream:
             data = tomllib.load(stream)
-        unknown = data.keys() - {"watch", "default", "collision", "ignore", "log_level", "rules"}
+        unknown = data.keys() - {"watch", "default", "collision", "ignore", "log_level", "rules", "delay_seconds"}
         if unknown:
             raise ValueError(f"unknown configuration keys: {', '.join(sorted(unknown))}")
 
@@ -37,6 +39,9 @@ class Config:
         self.roots = list(dict.fromkeys(Path(x).expanduser().resolve(strict=True) for x in strings("watch")))
         if not self.roots or not all(p.is_dir() for p in self.roots):
             raise ValueError("watch requires at least one directory and all must exist")
+        self.delay = data.get("delay_seconds", 0)
+        if type(self.delay) is not int or not 0 <= self.delay <= 2147483647:
+            raise ValueError("delay_seconds must be a nonnegative 32-bit integer")
         self.ignore = strings("ignore")
         self.default = data.get("default", "Other")
         self.rules = data.get("rules", {})
@@ -156,15 +161,65 @@ def sort_one(config, src, dry):
     return True
 
 
-def scan(config, dry):
+class Timers:
+    def __init__(self):
+        self.pending = {}
+        self.deadlines = []
+
+    def schedule(self, src, start, delay):
+        self.pending[src] = start
+        heapq.heappush(self.deadlines, (start + delay, start, src))
+
+    def timeout(self):
+        if self.deadlines:
+            return min(86400, max(0, self.deadlines[0][0] - time.monotonic()))
+        return None
+
+    def expire(self, config, dry):
+        while self.deadlines and self.deadlines[0][0] <= time.monotonic():
+            _, start, src = heapq.heappop(self.deadlines)
+            if self.pending.get(src) == start:
+                del self.pending[src]
+                consider(config, src, dry, self)
+
+    def reload(self, config):
+        previous = self.pending
+        self.pending = {}
+        self.deadlines.clear()
+        for src, start in previous.items():
+            if src.parent in config.roots:
+                self.schedule(src, start, config.delay)
+
+
+def consider(config, src, dry, timers=None, arrival=False):
+    if config.delay:
+        try:
+            info = src.lstat()
+            if not stat.S_ISREG(info.st_mode) or src.name.startswith(".dsort-stage-") or not config.destination(src):
+                return True
+            age = 0 if arrival else max(0, time.time() - info.st_ctime)
+            if age < config.delay:
+                if timers is not None:
+                    timers.schedule(src, time.monotonic() - age, config.delay)
+                return True
+        except FileNotFoundError:
+            return True
+        except (OSError, RuntimeError, ValueError) as exc:
+            logging.error("%s: %s", src, exc)
+            return False
+    return sort_one(config, src, dry)
+
+
+def scan(config, dry, timers=None):
     success = True
     for root in config.roots:
         for src in sorted(root.iterdir()):
-            if not sort_one(config, src, dry):
+            if not consider(config, src, dry, timers):
                 success = False
     return success
 
 
+MODIFY, MOVED_FROM, DELETE = 0x2, 0x40, 0x200
 CLOSE_WRITE, MOVED_TO = 0x8, 0x80
 DELETE_SELF, MOVE_SELF, OVERFLOW, IGNORED = 0x400, 0x800, 0x4000, 0x8000
 IS_DIR = 0x40000000
@@ -176,15 +231,16 @@ class Watches:
         self.fd = checked(libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC))
         self.roots = {}
         try:
+            changes = MODIFY | MOVED_FROM | DELETE if config.delay else 0
             for root in config.roots:
                 wd = checked(libc.inotify_add_watch(self.fd, os.fsencode(root),
-                                                    CLOSE_WRITE | MOVED_TO | DELETE_SELF | MOVE_SELF))
+                                                    CLOSE_WRITE | MOVED_TO | DELETE_SELF | MOVE_SELF | changes))
                 self.roots[wd] = root
         except BaseException:
             os.close(self.fd)
             raise
 
-    def process(self, config, dry):
+    def process(self, config, dry, timers):
         data = os.read(self.fd, 65536)
         offset = 0
         while offset < len(data):
@@ -194,14 +250,19 @@ class Watches:
             offset += size
             if mask & OVERFLOW:
                 logging.warning("inotify queue overflow, rescanning")
-                scan(config, dry)
+                scan(config, dry, timers)
             elif mask & (DELETE_SELF | MOVE_SELF | IGNORED):
                 raise OSError(f"lost watch on {self.roots.get(wd)}")
             elif name and not mask & IS_DIR:
-                sort_one(config, self.roots[wd] / name, dry)
+                src = self.roots[wd] / name
+                if mask & (MODIFY | MOVED_FROM | DELETE):
+                    timers.pending.pop(src, None)
+                else:
+                    consider(config, src, dry, timers, arrival=True)
 
 
 def watch(args, config, ready=None):
+    timers = Timers()
     watches = Watches(config)
     read_fd, write_fd = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     try:
@@ -211,15 +272,17 @@ def watch(args, config, ready=None):
         with selectors.DefaultSelector() as selector:
             selector.register(read_fd, selectors.EVENT_READ)
             selector.register(watches.fd, selectors.EVENT_READ)
+            if config.delay:
+                scan(config, args.dry_run, timers)
             logging.info("Watching %s", ", ".join(map(str, config.roots)))
             if ready is not None:
                 os.write(ready, b"1")
                 os.close(ready)
             while True:
-                for key, _ in selector.select():
+                for key, _ in selector.select(timers.timeout()):
                     if key.fd != read_fd:
                         if key.fd == watches.fd:
-                            watches.process(config, args.dry_run)
+                            watches.process(config, args.dry_run, timers)
                         continue
                     signals = os.read(read_fd, 4096)
                     if signal.SIGTERM in signals or signal.SIGINT in signals:
@@ -235,8 +298,10 @@ def watch(args, config, ready=None):
                         os.close(watches.fd)
                         watches, config = replacement, updated
                         selector.register(watches.fd, selectors.EVENT_READ)
+                        timers.reload(config)
                         set_level(config)
                         logging.info("Reloaded %s", args.config)
+                timers.expire(config, args.dry_run)
     finally:
         signal.set_wakeup_fd(-1)
         os.close(read_fd)
