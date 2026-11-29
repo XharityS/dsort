@@ -1,40 +1,23 @@
-CXX = g++
-CXXFLAGS = -std=c++20 -O2 -pthread -Wall -Wextra
-TARGET = dsort
-SOURCES = main.cpp config.cpp mover.cpp signals.cpp cli.cpp watcher.cpp rules.cpp
-HEADERS = config.hpp mover.hpp signals.hpp cli.hpp watcher.hpp rules.hpp
+PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
+CONFDIR ?= $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/dsort
 
-# Пути для установки (локально для пользователя)
-PREFIX = $(HOME)/.local
-BINDIR = $(PREFIX)/bin
-CONFDIR = $(HOME)/.config/dsort
+.PHONY: all test clean install uninstall
+all: dsort
 
-all: $(TARGET)
+dsort: dsort.py
+	install -m 755 $< $@
 
-$(TARGET): $(SOURCES) $(HEADERS)
-	$(CXX) $(CXXFLAGS) $(SOURCES) -o $(TARGET)
+test: dsort
+	python3 -m unittest discover -s tests -v
 
-clean:
-	rm -f $(TARGET)
-
-install: $(TARGET)
-	@echo "Installing binary to $(BINDIR)..."
-	mkdir -p $(BINDIR)
-	cp $(TARGET) $(BINDIR)/$(TARGET)
-	chmod +x $(BINDIR)/$(TARGET)
-	
-	@echo "Creating config directory at $(CONFDIR)..."
-	mkdir -p $(CONFDIR)
-	# Копируем конфиг только если его еще нет, чтобы не затереть твой текущий
-	@if [ ! -f $(CONFDIR)/config.toml ]; then \
-		cp config.toml $(CONFDIR)/config.toml; \
-		echo "Default config installed."; \
-	else \
-		echo "Config already exists, skipping..."; \
-	fi
+install: dsort
+	install -Dm755 dsort "$(DESTDIR)$(BINDIR)/dsort"
+	install -d "$(DESTDIR)$(CONFDIR)"
+	cp -n config.toml "$(DESTDIR)$(CONFDIR)/config.toml"
 
 uninstall:
-	rm -f $(BINDIR)/$(TARGET)
-	@echo "Binary removed. Config in $(CONFDIR) was left intact."
+	rm -f "$(DESTDIR)$(BINDIR)/dsort"
 
-.PHONY: all clean install uninstall
+clean:
+	rm -f dsort
